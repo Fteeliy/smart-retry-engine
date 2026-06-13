@@ -12,6 +12,24 @@ func NewRouter(h *Handler) http.Handler {
 	r.Use(requestIDMiddleware())
 	r.Use(loggingMiddleware())
 
+	r.GET("/", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{
+			"service": "smart-retry-engine",
+			"version": "1.0.0",
+			"docs":    "https://github.com/Fteeliy/smart-retry-engine",
+			"endpoints": []string{
+				"POST /api/v1/retry/plan",
+				"POST /api/v1/retry/simulate",
+				"POST /api/v1/patterns/learn",
+				"GET  /api/v1/patterns/:issuer_id",
+				"POST /api/v1/abandonment/check",
+				"GET  /api/v1/test-data",
+				"GET  /api/v1/test-data/historical",
+				"GET  /health",
+			},
+		})
+	})
+
 	r.GET("/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
