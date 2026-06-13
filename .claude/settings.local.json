@@ -21,7 +21,13 @@
       "Bash(chmod +x /Users/vladimirveselov/trygo/demo/demo.sh)",
       "Bash(BASE_URL=http://localhost:8081 /Users/vladimirveselov/trygo/demo/demo.sh)",
       "Bash(git init *)",
-      "Bash(git add *)"
+      "Bash(git add *)",
+      "Bash(git rm *)",
+      "Bash(git reset *)",
+      "Bash(GIN_MODE=release go run ./cmd)",
+      "Bash(kill %1)",
+      "Bash(go test *)",
+      "Bash(go tool *)"
     ]
   }
 }

@@ -123,6 +123,8 @@ for issuer, p in r['patterns'].items():
 
 hr
 title "9. PKO_BP retry plan after learning (maintenance window avoided)"
+# Declined at 01:58 UTC → first retry (+5 min) = 02:03 → inside PKO_BP window (02:00–04:00)
+# Engine shifts it to 04:00 and adds issuer_note explaining the decision.
 curl -s -X POST "$BASE/api/v1/retry/plan" \
   -H 'Content-Type: application/json' \
   -d '{
@@ -130,7 +132,7 @@ curl -s -X POST "$BASE/api/v1/retry/plan" \
     "decline_code":   "issuer_unavailable",
     "amount":         320.00,
     "currency":       "PLN",
-    "timestamp":      "2026-06-13T01:30:00Z",
+    "timestamp":      "2026-06-13T01:58:00Z",
     "issuer_id":      "PKO_BP",
     "attempt_history": []
   }' | python3 -m json.tool

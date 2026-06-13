@@ -1,24 +1,23 @@
-package strategy
+package retry
 
 import (
 	"fmt"
-	"sync"
 	"time"
 
-	"github.com/Fteeliy/smart-retry-engine/internal/models"
+	"github.com/Fteeliy/smart-retry-engine/internal/domain"
+	"github.com/Fteeliy/smart-retry-engine/internal/service"
 )
 
-// declineConfig holds the retry parameters for a specific decline code.
 type declineConfig struct {
 	isHard          bool
 	maxAttempts     int
 	backoffSeconds  []int  // gap before each successive attempt
 	specialHandling string // e.g. "require_3ds", "alert_fraud_team"
-	reason          string // human-readable explanation
+	reason          string
 }
 
 var declineTable = map[string]declineConfig{
-	// ── Hard declines ────────────────────────────────────────────────────────
+	// ── Hard declines ──────────────────────────────────────────────────────
 	"stolen_card": {
 		isHard:          true,
 		specialHandling: "alert_fraud_team",
@@ -30,8 +29,8 @@ var declineTable = map[string]declineConfig{
 		reason:          "Card reported lost — retrying is pointless and may cause fraud escalation.",
 	},
 	"expired_card": {
-		isHard:  true,
-		reason:  "Card is past expiration — merchant should prompt customer to update payment method.",
+		isHard: true,
+		reason: "Card is past expiration — merchant should prompt customer to update payment method.",
 	},
 	"invalid_card_number": {
 		isHard: true,
@@ -46,8 +45,8 @@ var declineTable = map[string]declineConfig{
 		reason: "Issuer has permanently blocked this card.",
 	},
 
-	// ── Soft declines ────────────────────────────────────────────────────────
-	// insufficient_funds: backoff is dynamic — computed at runtime based on time of day
+	// ── Soft declines ──────────────────────────────────────────────────────
+	// insufficient_funds: first retry uses payroll-window logic, not raw backoff
 	"insufficient_funds": {
 		isHard:         false,
 		maxAttempts:    3,
@@ -94,34 +93,17 @@ var declineTable = map[string]declineConfig{
 	},
 }
 
-// issuerPatternStore holds learned issuer patterns (populated by pattern learner).
-var (
-	issuerPatternMu   sync.RWMutex
-	issuerPatternData = map[string]*models.IssuerPattern{}
-)
-
-// RegisterIssuerPatterns stores learned patterns so the engine can consult them.
-func RegisterIssuerPatterns(patterns map[string]*models.IssuerPattern) {
-	issuerPatternMu.Lock()
-	defer issuerPatternMu.Unlock()
-	for k, v := range patterns {
-		issuerPatternData[k] = v
-	}
+type retryService struct {
+	patterns service.PatternService
 }
 
-// GetIssuerPattern returns learned data for an issuer (nil if unknown).
-func GetIssuerPattern(issuerID string) *models.IssuerPattern {
-	issuerPatternMu.RLock()
-	defer issuerPatternMu.RUnlock()
-	return issuerPatternData[issuerID]
+func New(patterns service.PatternService) service.RetryService {
+	return &retryService{patterns: patterns}
 }
 
-// BuildRetryPlan is the core decision engine. It accepts a failed authorization
-// and returns a structured retry plan (or a hard-decline verdict with no plan).
-func BuildRetryPlan(fa models.FailedAuthorization) models.RetryPlan {
+func (s *retryService) BuildPlan(fa domain.FailedAuthorization) domain.RetryPlan {
 	cfg, known := declineTable[fa.DeclineCode]
 	if !known {
-		// Unknown code — treat conservatively as soft with minimal retries
 		cfg = declineConfig{
 			isHard:         false,
 			maxAttempts:    2,
@@ -130,7 +112,7 @@ func BuildRetryPlan(fa models.FailedAuthorization) models.RetryPlan {
 		}
 	}
 
-	plan := models.RetryPlan{
+	plan := domain.RetryPlan{
 		TransactionID: fa.TransactionID,
 		Retryable:     !cfg.isHard,
 		Reason:        cfg.reason,
@@ -143,7 +125,6 @@ func BuildRetryPlan(fa models.FailedAuthorization) models.RetryPlan {
 
 	plan.DeclineType = "soft"
 
-	// Respect already-consumed attempts.
 	attemptsUsed := len(fa.AttemptHistory)
 	remainingAttempts := cfg.maxAttempts - attemptsUsed
 	if remainingAttempts <= 0 {
@@ -160,9 +141,9 @@ func BuildRetryPlan(fa models.FailedAuthorization) models.RetryPlan {
 		backoffs = backoffs[:remainingAttempts]
 	}
 
-	schedule, issuerNote := buildSchedule(fa, backoffs)
+	schedule, issuerNote := s.buildSchedule(fa, backoffs)
 
-	plan.Strategy = &models.Strategy{
+	plan.Strategy = &domain.Strategy{
 		MaxAttempts:     cfg.maxAttempts,
 		RetrySchedule:   schedule,
 		BackoffSeconds:  backoffs,
@@ -173,49 +154,30 @@ func BuildRetryPlan(fa models.FailedAuthorization) models.RetryPlan {
 	return plan
 }
 
-// buildSchedule computes absolute retry timestamps, applying time-of-day and
-// issuer-pattern intelligence.
-func buildSchedule(fa models.FailedAuthorization, backoffs []int) ([]time.Time, string) {
+func (s *retryService) buildSchedule(fa domain.FailedAuthorization, backoffs []int) ([]time.Time, string) {
 	base := fa.Timestamp
 	var schedule []time.Time
 	var issuerNote string
 
-	// Time-of-day awareness for insufficient_funds.
 	if fa.DeclineCode == "insufficient_funds" {
-		firstRetry := nextPayrollWindow(base)
+		// First slot: payroll-aligned, then skip maintenance window for that issuer.
+		firstRetry := s.skipMaintenanceWindow(nextPayrollWindow(base), fa.IssuerID)
 		schedule = append(schedule, firstRetry)
 		current := firstRetry
 		for i := 1; i < len(backoffs); i++ {
-			current = current.Add(time.Duration(backoffs[i]) * time.Second)
-			current = skipMaintenanceWindow(current, fa.IssuerID)
+			current = s.skipMaintenanceWindow(current.Add(time.Duration(backoffs[i])*time.Second), fa.IssuerID)
 			schedule = append(schedule, current)
 		}
 		return schedule, issuerNote
 	}
 
 	current := base
-	pattern := GetIssuerPattern(fa.IssuerID)
-
 	for i, backoff := range backoffs {
 		candidate := current.Add(time.Duration(backoff) * time.Second)
-		candidate = skipMaintenanceWindow(candidate, fa.IssuerID)
-
-		if pattern != nil && i == 0 {
-			// Check if the first retry falls in a known maintenance window.
-			for _, win := range pattern.MaintenanceWindows {
-				h := candidate.UTC().Hour()
-				if h >= win.StartHourUTC && h < win.EndHourUTC && win.SuccessRate < 0.15 {
-					skipHours := win.EndHourUTC - h
-					candidate = candidate.Add(time.Duration(skipHours) * time.Hour)
-					issuerNote = fmt.Sprintf(
-						"First retry shifted past issuer %s maintenance window (%02d:00–%02d:00 UTC, %.0f%% success rate).",
-						fa.IssuerID, win.StartHourUTC, win.EndHourUTC, win.SuccessRate*100,
-					)
-					break
-				}
-			}
+		candidate, note := s.skipMaintenanceWindowWithNote(candidate, fa.IssuerID)
+		if i == 0 && note != "" {
+			issuerNote = note
 		}
-
 		schedule = append(schedule, candidate)
 		current = candidate
 	}
@@ -223,8 +185,28 @@ func buildSchedule(fa models.FailedAuthorization, backoffs []int) ([]time.Time, 
 	return schedule, issuerNote
 }
 
-// nextPayrollWindow returns 09:00 UTC the next day (or same day if before 09:00),
-// but never sooner than 6 hours from now.
+// skipMaintenanceWindowWithNote advances t past a known bad window and returns a
+// human-readable note explaining the shift (empty if no shift occurred).
+func (s *retryService) skipMaintenanceWindowWithNote(t time.Time, issuerID string) (time.Time, string) {
+	pattern := s.patterns.Get(issuerID)
+	if pattern == nil {
+		return t, ""
+	}
+	h := t.UTC().Hour()
+	for _, win := range pattern.MaintenanceWindows {
+		if h >= win.StartHourUTC && h < win.EndHourUTC && win.SuccessRate < 0.15 {
+			shifted := t.Add(time.Duration(win.EndHourUTC-h) * time.Hour)
+			note := fmt.Sprintf(
+				"Retry shifted past issuer %s maintenance window (%02d:00–%02d:00 UTC, %.0f%% success rate).",
+				issuerID, win.StartHourUTC, win.EndHourUTC, win.SuccessRate*100,
+			)
+			return shifted, note
+		}
+	}
+	return t, ""
+}
+
+// nextPayrollWindow returns the next 09:00 UTC, minimum 6 hours out.
 func nextPayrollWindow(from time.Time) time.Time {
 	from = from.UTC()
 	candidate := time.Date(from.Year(), from.Month(), from.Day(), 9, 0, 0, 0, time.UTC)
@@ -234,28 +216,7 @@ func nextPayrollWindow(from time.Time) time.Time {
 	return candidate
 }
 
-// skipMaintenanceWindow advances a timestamp past a known issuer maintenance
-// window if the learned success rate is very low there.
-func skipMaintenanceWindow(t time.Time, issuerID string) time.Time {
-	pattern := GetIssuerPattern(issuerID)
-	if pattern == nil {
-		return t
-	}
-	h := t.UTC().Hour()
-	for _, win := range pattern.MaintenanceWindows {
-		if h >= win.StartHourUTC && h < win.EndHourUTC && win.SuccessRate < 0.15 {
-			skipHours := win.EndHourUTC - h
-			return t.Add(time.Duration(skipHours) * time.Hour)
-		}
-	}
-	return t
-}
-
-// IsHardDecline returns true if the decline code is classified as hard.
-func IsHardDecline(code string) bool {
-	cfg, known := declineTable[code]
-	if !known {
-		return false
-	}
-	return cfg.isHard
+func (s *retryService) skipMaintenanceWindow(t time.Time, issuerID string) time.Time {
+	shifted, _ := s.skipMaintenanceWindowWithNote(t, issuerID)
+	return shifted
 }

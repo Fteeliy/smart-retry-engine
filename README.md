@@ -38,7 +38,7 @@ A backend service that intelligently retries failed payment authorizations based
 ```bash
 git clone https://github.com/Fteeliy/smart-retry-engine
 cd smart-retry-engine
-go run .
+go run ./cmd
 # Server starts on :8080
 ```
 

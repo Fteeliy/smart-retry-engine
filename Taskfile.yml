@@ -1,0 +1,42 @@
+version: '3'
+
+vars:
+  MODULE: github.com/Fteeliy/smart-retry-engine
+
+tasks:
+  default:
+    silent: true
+    cmds:
+      - task --list
+
+  fmt:
+    desc: Format code with gofumpt and gci
+    cmds:
+      - gofumpt -l -w .
+      - gci write --skip-generated -s standard -s default -s "prefix({{.MODULE}})" .
+
+  lint:
+    desc: Run golangci-lint
+    cmds:
+      - golangci-lint run ./...
+
+  test:
+    desc: Run tests with race detector
+    cmds:
+      - go test -race -count=1 ./...
+
+  test:cover:
+    desc: Run tests with coverage report
+    cmds:
+      - go test -race -count=1 -coverprofile=coverage.out ./...
+      - go tool cover -func=coverage.out
+
+  tidy:
+    desc: Tidy go.mod and go.sum
+    cmds:
+      - go mod tidy
+
+  build:
+    desc: Build binary to bin/
+    cmds:
+      - go build -o bin/smart-retry-engine ./cmd

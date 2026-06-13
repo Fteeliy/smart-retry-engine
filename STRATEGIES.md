@@ -15,6 +15,7 @@ The Smart Retry Engine classifies every failed authorization as either a **hard 
 | `expired_card` | Card is past its expiry date. No retry will succeed until the customer updates their payment details. |
 | `invalid_card_number` | Card number fails Luhn check or is structurally invalid. A network/typo issue that requires correction, not retry. |
 | `card_not_supported` | Card scheme (e.g., Discover) is not enabled for this processor. Requires routing change, not retry. |
+| `do_not_honor_permanent` | Issuer has permanently blocked this card, not a transient state. Retrying will not succeed. |
 
 ---
 
