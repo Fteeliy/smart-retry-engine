@@ -33,7 +33,7 @@ A backend service that intelligently retries failed payment authorizations based
 
 ## Quick Start
 
-**Prerequisites:** Go 1.24+
+**Prerequisites:** Go 1.25+
 
 ```bash
 git clone https://github.com/Fteeliy/smart-retry-engine

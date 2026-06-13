@@ -2,3 +2,5 @@ smart-retry-engine
 *.exe
 .env
 .claude/
+coverage.out
+bin/
